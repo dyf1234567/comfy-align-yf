@@ -24,6 +24,12 @@ const sample = ()=>fixture([["CheckpointLoaderSimple"],["CLIPTextEncode",0],["KS
     ["UpscaleModelLoader"],["ImageUpscaleWithModel",4,3],["VAEEncode",5,0],["KSampler",6,0,1],["VAEDecode",7,0],["SaveImage",8],["Note"]]);
 const compute = (g,scope=[])=>plan(g,scope,scope.length?"selected":"all",80,40,"","stages");
 const positions=g=>g.nodes.map(n=>[n.x,n.y]);
+test("Tela RefMod groups image and audio preparation without notes",()=>{
+    const g=fixture([["LoadImage"],["ResizeImageMaskNode",0],["LoadAudio"],["MieTelaCreateRefMod",1,2],["MarkdownNote"]]);
+    const p=compute(g);
+    assert.deepEqual(p.frames.map(f=>f.title),["参考制作"]);
+    assert.deepEqual(p.nodes.map(n=>n.item.id),[0,1,2,3]);
+});
 test("stage classification, preview safety, actual frame membership and repeat",()=>{
     const g=sample(), before=positions(g), p=compute(g);
     assert.deepEqual(positions(g),before);

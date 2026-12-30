@@ -1,6 +1,7 @@
 import { measureGroups } from "./layout.js";
 
 const phases = {
+    reference:["参考制作","#5367a3"],
     shared:["共用输入","#547793"], generate:["生图","#287a72"], video:["视频生成","#287a72"],
     upscale:["放大","#936532"], refine:["二次采样","#7657a6"], detail:["局部修复","#a15172"],
     post:["后期处理","#5065a1"], output:["输出","#427944"]
@@ -8,6 +9,7 @@ const phases = {
 
 function phase(type, prior) {
     const t = type.replace(/[\s_-]/g,"").toLowerCase();
+    if (/^mietelacreaterefmod(v\d+)?$/.test(t)) return "reference";
     if (/^(save|previewimage|previewvideo|vhsvideocombine)|保存图|预览图|保存视频/.test(t)) return "output";
     if (/loader|loadmodel|^load|settings|provider|selector|samplerselect|guider|scheduler|addlora|加载器/.test(t)) return;
     if (/detailer|facefix|facerestore|修脸|修手|局部修复/.test(t)) return "detail";
