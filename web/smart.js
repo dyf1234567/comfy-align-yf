@@ -1,12 +1,16 @@
+import { stagePlan } from "./stages.js";
 import { groupItems } from "./layout.js";
 
 export function samePlan(previous, current) {
     if (current.error || current.nodes.length !== previous.nodes.length ||
         current.edges.length !== previous.edges.length) return false;
+    if (previous.graph !== current.graph || previous.frames?.length !== current.frames?.length) return false;
+    if (previous.frames?.some((f,i) =>
+        ["title","color","x","y","w","h"].some(k=>f[k] !== current.frames[i][k]))) return false;
     const identity = n => n.item.group || n.item;
     return current.nodes.every((node, i) => {
         const old = previous.nodes[i];
-        if (identity(node) !== identity(old) ||
+        if (identity(node) !== identity(old) || node.frame?.title !== old.frame?.title ||
             ["x", "y", "w", "h", "dx", "dy"].some(k => node[k] !== old[k])) return false;
         if (!node.item.group) return true;
         const children = node.item.children;
@@ -222,10 +226,107 @@ function arrangeRows(families, units, gapX, gapY) {
     return matched;
 }
 
-export function plan(graph, selected, mode, gapX, gapY, anchorId) {
+function nearConsumers(layers) {
+    const result = layers.map(() => []);
+    for (const layer of [...layers].reverse()) {
+        for (const n of layer) {
+            if (n.outgoing.length) n.depth = Math.min(...n.outgoing.map(e => e.to.depth)) - 1;
+            result[n.depth].push(n);
+        }
+    }
+    return result;
+}
+
+function portY(n, item, input, slot) {
+    const y = item.getConnectionPos?.(input, slot)?.[1] - n.y;
+    return Number.isFinite(y) ? Math.max(0, Math.min(n.h, y)) : n.h / 2;
+}
+
+// Place the main path first, then expand into the closest available space
+// above or below each connected port. Coordinates stay local until apply.
+function flowLayout(nodes, edges, obstacles, gapX, gapY, anchor) {
+    const layers = nearConsumers(columns(nodes, edges));
+    const movable = [...nodes].filter(n => !n.item.pinned);
+    let x = Math.min(...movable.map(n => n.x));
+    const top = Math.min(...movable.map(n => n.y));
+    for (const layer of layers) {
+        for (const n of layer) {
+            n.dx = n.item.pinned ? 0 : x - n.x;
+            n.score = 0;
+            n.links = [];
+            for (const e of n.incoming) {
+                const delta = portY(e.from, e.source, false, e.link.origin_slot) -
+                    portY(n, e.target, true, e.link.target_slot);
+                e.from.links.push([n, delta]);
+                n.links.push([e.from, -delta]);
+                const weight = /^(IMAGE|VIDEO|LATENT|MODEL)$/i.test(e.link.type) ? 3 : 1;
+                const score = e.from.score + weight;
+                if (score > n.score) {
+                    n.score = score;
+                    n.parent = e.from;
+                    n.parentDelta = delta;
+                }
+            }
+            if (n === anchor) n.score += nodes.size * 4;
+        }
+        if (layer.length) x += Math.max(...layer.map(n => n.w)) + gapX;
+    }
+    const placed = new Set();
+    const occupied = new Map();
+    for (const layer of layers) {
+        const taken = [];
+        for (const n of layer) occupied.set(n, taken);
+    }
+    function put(n, desired) {
+        placed.add(n);
+        if (n.item.pinned) return;
+        const taken = occupied.get(n);
+        const ranges = taken.map(m => [m.y + m.dy - n.h - gapY, m.y + m.dy + m.h + gapY]);
+        ranges.sort((a, b) => a[0] - b[0]);
+        let above = desired, below = desired;
+        for (const [lo, hi] of ranges) if (lo < below && below < hi) below = hi;
+        for (const [lo, hi] of ranges.reverse()) if (lo < above && above < hi) above = lo;
+        n.dy = (desired - above < below - desired ? above : below) - n.y;
+        taken.push(n);
+    }
+    for (const end of [...nodes].sort((a,b) => b.score - a.score || a.y - b.y)) {
+        if (placed.has(end)) continue;
+        const path = [];
+        for (let n = end; n && !placed.has(n); n = n.parent) path.push(n);
+        const queue = path.reverse();
+        for (const n of queue) {
+            n.primary = queue.length > 1;
+            n.queued = true;
+        }
+        for (const n of queue) {
+            const targets = n.links.filter(([m]) => placed.has(m))
+                .map(([m, delta]) => m.y + (m.dy || 0) - delta).sort((a,b) => a-b);
+            const main = n.primary && n.parent;
+            put(n, main ? main.y + (main.dy || 0) + n.parentDelta :
+                targets.length ? targets[Math.floor(targets.length / 2)] : top);
+            for (const [m] of n.links) {
+                if (!m.queued) {
+                    m.queued = true;
+                    queue.push(m);
+                }
+            }
+        }
+    }
+    const shift = top - Math.min(...movable.map(n => n.y + n.dy));
+    for (const layer of layers) {
+        let cursor = top;
+        for (const n of layer.filter(n => !n.item.pinned).sort((a,b) => a.y+a.dy-b.y-b.dy)) {
+            cursor = place(n, n.x + n.dx, Math.max(cursor, n.y + n.dy + shift), obstacles, gapY);
+        }
+    }
+}
+
+export function plan(graph, selected, mode, gapX, gapY, anchorId, style = "classic") {
     const whole = mode === "all" || (mode === "similar" && !selected.length);
-    const grouped = whole || selected.some(n => n.recomputeInsideNodes);
-    const groups = grouped ? groupItems([...graph.groups]) : [];
+    const scope = ["all","selected","up","down"].includes(mode);
+    const stages = style === "stages" && scope;
+    const grouped = stages || whole || selected.some(n => n.recomputeInsideNodes);
+    const groups = grouped ? groupItems([...(graph.groups || [])]) : [];
     if (!groups) return { error: "分组存在共用成员，请先分开或仅选节点" };
     const owners = new Map();
     for (const group of groups) {
@@ -257,6 +358,7 @@ export function plan(graph, selected, mode, gapX, gapY, anchorId) {
     if (mode === "up" || mode === "down") {
         nodes = connected(seeds, mode === "up" ? "prev" : "next");
     }
+    if (stages) return stagePlan(graph, nodes, units, edges, gapX, gapY, columns, place);
     if (nodes.size < 2 && mode !== "separate") return { error: "范围内不足两个节点或分组" };
     const movable = [...nodes].filter(n => !n.item.pinned);
     if (!movable.length) return { error: "没有可移动的节点或分组" };
@@ -272,7 +374,9 @@ export function plan(graph, selected, mode, gapX, gapY, anchorId) {
         straighten(links, nodes, anchor || start);
     } else {
         const obstacles = [...units].filter(n => n.item.pinned || !nodes.has(n)).sort((a, b) => a.y - b.y);
-        if (mode === "separate") {
+        if (style === "flow" && scope && edges.some(e=>nodes.has(e.from)&&nodes.has(e.to))) {
+            flowLayout(nodes,edges,obstacles,gapX,gapY,owners.get(selected.find(n=>String(n.id)===anchorId)));
+        } else if (mode === "separate") {
             for (const n of movable.sort((a, b) => a.y - b.y)) {
                 place(n, n.x, n.y, obstacles, gapY);
                 const y = n.y + n.dy;

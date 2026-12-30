@@ -1,3 +1,4 @@
+import { applyStages } from "./stages.js";
 import { app } from "../../scripts/app.js";
 import { groupItems, layout, liveLayout, measureGroups } from "./layout.js";
 import { plan, samePlan } from "./smart.js";
@@ -58,6 +59,12 @@ panel.innerHTML = `
 #yf-align nav, #yf-align .smart {display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-top:10px}
 #yf-align nav button[aria-pressed="true"] {background:#396bc2;color:white}
 #yf-align .smart button {padding:11px 3px}
+#yf-align .smart .styles {grid-column:1/-1;display:flex;gap:3px;background:#8882;padding:3px;border-radius:8px}
+#yf-align .styles button {flex:1;background:transparent;padding:7px 2px}
+#yf-align .styles button[aria-pressed=true] {background:#396bc2;color:white}
+#yf-align .scope[aria-pressed=true] {box-shadow:inset 0 0 0 1px #609bff}
+#yf-align .legend {grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px}
+#yf-align .legend span {padding:3px 7px;border-radius:4px;font-size:12px;color:white}
 #yf-align .smart p {grid-column:1/-1;font-size:12px;line-height:1.7;opacity:.8;margin:6px 0}
 #yf-align .preview {grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:5px}
 #yf-align .preview canvas {grid-column:1/-1;width:100%;background:#161c29;border-radius:8px}
@@ -372,8 +379,12 @@ preview.className = "preview";
 preview.hidden = true;
 preview.innerHTML = '<canvas width="580" height="260" aria-label="目标布局缩略图"></canvas><button>取消预览</button><button>应用布局</button>';
 const [map, cancel, apply] = preview.children;
+const legend = document.createElement("div");
+legend.className = "legend";
+map.after(legend);
 let updatePreview;
 function clearPreview() {
+    smart.querySelector(".scope[aria-pressed=true]")?.setAttribute("aria-pressed", "false");
     updatePreview = null;
     preview.hidden = true;
     apply.onclick = null;
@@ -384,20 +395,21 @@ cancel.onclick = () => {
     status.textContent = "已取消 · 画布未改变";
 };
 panel.addEventListener("input", event => {
-    if (inputs.includes(event.target)) return;
+    if (inputs.includes(event.target) || (event.target === anchor && !smart.hidden)) return;
     if (preview.hidden) return;
     clearPreview();
     status.textContent = "参数已改变，请重新预览";
 });
 panel.addEventListener("beforetoggle", clearPreview);
 
-function drawPlan({ nodes, edges }) {
+function drawPlan({ nodes, edges, frames = [] }) {
     const ctx = map.getContext("2d");
     const x = n => n.x + (n.dx || 0);
     const y = n => n.y + (n.dy || 0);
-    const left = Math.min(...nodes.map(x)), top = Math.min(...nodes.map(y));
-    const width = Math.max(...nodes.map(n => x(n) + n.w)) - left;
-    const height = Math.max(...nodes.map(n => y(n) + n.h)) - top;
+    const bounds = frames.length ? frames : nodes;
+    const left = Math.min(...bounds.map(x)), top = Math.min(...bounds.map(y));
+    const width = Math.max(...bounds.map(n => x(n) + n.w)) - left;
+    const height = Math.max(...bounds.map(n => y(n) + n.h)) - top;
     const scale = Math.min((map.width - 36) / width, (map.height - 36) / height);
     ctx.resetTransform();
     ctx.clearRect(0, 0, map.width, map.height);
@@ -405,17 +417,33 @@ function drawPlan({ nodes, edges }) {
     ctx.scale(scale, scale);
     ctx.translate(-left, -top);
     ctx.lineWidth = 2 / scale;
-    ctx.strokeStyle = "#95a5c4";
+    legend.replaceChildren();
+    legend.hidden = !frames.length;
+    for (const f of frames) {
+        ctx.fillStyle = f.color+"55";
+        ctx.strokeStyle = f.color;
+        ctx.fillRect(f.x,f.y,f.w,f.h);
+        ctx.strokeRect(f.x,f.y,f.w,f.h);
+        const chip = document.createElement("span");
+        chip.style.background = f.color;
+        chip.textContent = f.title + " · " + f.members.length;
+        chip.title = f.members.map(n => "#" + n.item.id + " " + (n.item.title || n.item.type)).join("\n");
+        legend.append(chip);
+    }
     for (const { from, to, source, target, link } of edges) {
         const a = source.getConnectionPos(false, link.origin_slot);
         const b = target.getConnectionPos(true, link.target_slot);
         ctx.beginPath();
-        ctx.moveTo(a[0] + (from.dx || 0), a[1] + (from.dy || 0));
-        ctx.lineTo(b[0] + (to.dx || 0), b[1] + (to.dy || 0));
+        const ax = a[0]+(from.dx||0), ay = a[1]+(from.dy||0);
+        const bx = b[0]+(to.dx||0), by = b[1]+(to.dy||0);
+        const bend = Math.max(20, Math.abs(bx-ax)/2);
+        ctx.strokeStyle = from.primary && to.parent === from ? "#52d5bc" : "#95a5c4";
+        ctx.moveTo(ax,ay);
+        ctx.bezierCurveTo(ax+bend,ay,bx-bend,by,bx,by);
         ctx.stroke();
     }
     for (const n of nodes) {
-        ctx.fillStyle = n.dx || n.dy ? "#609bff" : "#59677e";
+        ctx.fillStyle = n.frame?.color || (n.item.pinned ? "#59677e" : n.primary ? "#188775" : n.dx || n.dy ? "#477adc" : "#59677e");
         ctx.fillRect(x(n), y(n), n.w, n.h);
         if (n.w * scale > 65 && n.h * scale > 28) {
             ctx.fillStyle = "white";
@@ -425,6 +453,28 @@ function drawPlan({ nodes, edges }) {
     }
 }
 
+let layoutStyle = "stages";
+const styles = document.createElement("div");
+styles.className = "styles";
+styles.setAttribute("role", "group");
+styles.setAttribute("aria-label", "整理方式");
+for (const [style, name] of Object.entries({stages:"按阶段分组", flow:"主线优先", classic:"经典分列"})) {
+    const choice = document.createElement("button");
+    choice.textContent = name;
+    choice.setAttribute("aria-pressed", String(style === layoutStyle));
+    choice.onclick = () => {
+        layoutStyle = style;
+        for (const item of styles.children) item.setAttribute("aria-pressed", String(item === choice));
+        if (smart.querySelector(".scope[aria-pressed=true]")) updatePreview?.();
+        else clearPreview();
+    };
+    styles.append(choice);
+}
+smart.append(styles);
+anchor.addEventListener("change", () => { if (!smart.hidden) updatePreview?.(); });
+const divider = document.createElement("section");
+divider.style.gridColumn = "1/-1";
+divider.textContent = "局部调整";
 for (const [mode, label] of Object.entries({
     selected: "整理选区", all: "整理整张画布", up: "整理上游", down: "整理下游",
     parallel: "平行排列分支", chain: "拉直选区主链", similar: "整理相似分支",
@@ -432,24 +482,33 @@ for (const [mode, label] of Object.entries({
 })) {
     const button = document.createElement("button");
     button.textContent = label;
+    const scope = ["selected","all","up","down"].includes(mode);
+    if (scope) button.className = "scope";
+    if (mode === "parallel") smart.append(divider);
     if (mode === "similar") {
         button.style.gridColumn = "1 / -1";
         button.title = "匹配选区中的重复节点链，未选中时检查全图未分组节点";
     }
     button.onclick = () => {
         clearPreview();
+        if (scope) button.setAttribute("aria-pressed","true");
         updatePreview = () => button.click();
         if (!["ports", "chain"].includes(mode) && inputs.slice(mode === "separate" ? 1 : 0, 2).some(i => !i.reportValidity())) return;
-        const compute = () => plan(app.canvas.graph, selected(), mode, inputs[0].valueAsNumber, inputs[1].valueAsNumber, anchor.value);
+        const compute = () => plan(app.canvas.graph, selected(), mode, inputs[0].valueAsNumber, inputs[1].valueAsNumber, anchor.value, layoutStyle);
         const result = compute();
-        if (result.error || !result.moves.length) {
+        if (result.error || (!scope && !result.moves.length)) {
             status.textContent = result.error || "当前布局无需移动";
             return;
         }
+        if (scope) divider.before(preview);
+        else smart.append(preview);
+        apply.disabled = !result.frames && !result.moves.length;
+        apply.textContent = result.frames ? "应用并分组" : "应用布局";
         drawPlan(result);
         preview.hidden = false;
         hint.hidden = true;
-        status.textContent = label + " · 蓝色为待移动项（" + result.moves.length + "）";
+        status.textContent = result.frames ? "将创建 " + result.frames.length + " 个分组 · 已有分组和固定节点保留" :
+            label + " · 待移动 " + result.moves.length + " 项" + (result.nodes.some(n=>n.primary) ? " · 绿色为主线" : "");
         apply.onclick = () => {
             const current = compute();
             clearPreview();
@@ -457,17 +516,27 @@ for (const [mode, label] of Object.entries({
                 status.textContent = "画布已变化，请重新预览";
                 return;
             }
+            if (current.frames) {
+                const Group = globalThis.LiteGraph?.LGraphGroup ?? globalThis.LGraphGroup ??
+                    current.graph.groups?.[0]?.constructor;
+                try {
+                    change("已创建 " + current.frames.length + " 个分组", () => applyStages(current, Group));
+                } catch (err) {
+                    status.textContent = "分组失败 · " + err.message;
+                }
+                return;
+            }
             change(label + " · 移动 " + current.moves.length + " 项", () => {
                 for (const { item, dx, dy } of current.moves) item.move(dx || 0, dy || 0);
             });
         };
-        if (!inputs.includes(document.activeElement)) apply.scrollIntoView({ block: "nearest" });
+        if (document.activeElement === button) apply.scrollIntoView({ block: "nearest" });
     };
     smart.append(button);
 }
 const hint = document.createElement("p");
-hint.textContent = "点击操作先预览，应用后可撤销。平行排列按列统一行距。主链优先选择经过基准的长路径。拉直仅调整高度，可能导致重叠。";
-smart.append(hint, preview);
+hint.textContent = "选范围看预览。按阶段分组会保留已有分组和固定节点。悬停色签可查看成员。主线优先和经典分列只调整位置。";
+divider.before(preview, hint);
 const tools = document.createElement("div");
 tools.hidden = true;
 tools.className = "tools";

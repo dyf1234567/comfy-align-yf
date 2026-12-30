@@ -67,9 +67,9 @@ test("mixed cycles, fan-out and pinned obstacles remain stable across repeated p
     const nodes = Array.from({length: 240}, (_, i) => node(i, i * 43 % 650, i * 11 % 350,
         i % 5 === 0 ? [(i + 1) % 240] : [i - 1, Math.floor(i / 5)]));
     for (const n of nodes) n.pinned = n.id % 23 === 0;
-    for (const mode of ["all", "parallel", "separate", "up", "down"]) {
+    for (const style of ["classic", "flow"]) for (const mode of ["all", "parallel", "separate", "up", "down"]) {
         const compute = () => plan({nodes, groups: []}, mode === "up" ? [nodes[239]] :
-            mode === "down" ? [nodes[0]] : nodes, mode, 60, 20);
+            mode === "down" ? [nodes[0]] : nodes, mode, 60, 20, "", style);
         const result = compute();
         assert(samePlan(result, compute()));
         assert(result.moves.length > 0);
@@ -100,3 +100,27 @@ test("slider reflow matches a single layout from the initial selection", () => {
         assert.deepEqual(real.map(n=>n.rect), expected.map(n=>n.rect));
     }
 });
+
+test("flow keeps late inputs near consumers and aligns actual main ports", () => {
+    const nodes = [node(1, 0, 0), node(2, 130, 20, [1]), node(3, 270, 65, [2]),
+        node(4, 5, 180), node(5, 500, 200, [3, 4])];
+    for (const n of nodes) n.getConnectionPos = input => [0, n.rect[1] + (input ? 10 : 22)];
+    const graph = {nodes, groups: []};
+    const original = nodes.map(n => [...n.rect]);
+    const compute = anchor => plan(graph, [], "all", 35, 20, anchor, "flow");
+    const p = compute("");
+    const [a,b,c,d,e] = p.nodes;
+    const x = n => n.x + n.dx, y = n => n.y + n.dy;
+    assert.deepEqual(p.nodes.filter(n => n.primary).map(n => n.item.id), [1,2,3,5]);
+    assert.equal(x(c), x(d));
+    assert.equal(y(b), y(a) + 12);
+    assert.equal(y(e), y(c) + 12);
+    assert(Math.abs(y(d)-y(c)) >= Math.min(c.h,d.h)+20);
+    assert(samePlan(p, compute("")));
+    assert.deepEqual(nodes.map(n=>n.rect), original);
+    const anchored = plan(graph, nodes, "selected", 35, 20, "4", "flow");
+    assert(anchored.nodes[3].primary);
+    assert(!anchored.nodes[2].primary);
+    assert(!plan(graph, [], "all", 35, 20, "", "classic").nodes.some(n=>n.primary));
+});
+
